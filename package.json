@@ -9,6 +9,10 @@
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
+    "client:dev": "turbo run trustdesk-frontend#dev",
+    "backend:dev": "turbo run trustdesk-backend#dev",
+    "client:build": "turbo run trustdesk-frontend#build",
+    "backend:build": "turbo run trustdesk-backend#build",
     "start": "turbo run start",
     "preview": "turbo run preview",
     "test": "turbo run test",
