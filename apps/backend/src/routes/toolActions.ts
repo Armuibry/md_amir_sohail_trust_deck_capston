@@ -2,6 +2,7 @@ import { Router } from "express";
 import { approveToolAction, executeToolAction, getToolAction, listToolActions, requestToolAction } from "../services/toolActionService.js";
 import { getToolCatalog } from "../services/toolCatalog.js";
 import { ApiError } from "../middleware/errorHandler.js";
+import { requireRole } from "../middleware/auth.js";
 
 export const toolActionsRouter = Router();
 
@@ -33,7 +34,7 @@ toolActionsRouter.get("/:actionId", (req, res) => {
   res.json(action);
 });
 
-toolActionsRouter.post("/:actionId/approve", (req, res, next) => {
+toolActionsRouter.post("/:actionId/approve", requireRole("support_manager", "admin"), (req, res, next) => {
   try {
     const { reviewer_id, decision, reason } = req.body ?? {};
     if (!reviewer_id || !["approved", "rejected"].includes(decision)) {
@@ -46,6 +47,9 @@ toolActionsRouter.post("/:actionId/approve", (req, res, next) => {
   }
 });
 
+// No role gate here: the state machine is the real gate — an approval-required action can only
+// reach "approved" status via the manager/admin-only /approve route above, so any authenticated
+// role can carry out execution of an already-authorized (or never-approval-required) action.
 toolActionsRouter.post("/:actionId/execute", (req, res, next) => {
   try {
     const action = executeToolAction(req.params.actionId);

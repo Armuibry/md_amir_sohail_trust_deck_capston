@@ -1,5 +1,7 @@
 export type Category = "shipping" | "refund" | "warranty" | "billing" | "account_security" | "general";
 export type Priority = "low" | "medium" | "high" | "urgent";
+export type Sentiment = "frustrated" | "worried" | "angry" | "neutral" | "satisfied";
+export type Role = "support_agent" | "support_manager" | "admin";
 
 export interface Customer {
   customer_id: string;
@@ -46,6 +48,7 @@ export interface TicketForAI {
   status: string;
   triage_category: Category | null;
   triage_priority: Priority | null;
+  triage_sentiment: Sentiment | null;
   triage_should_escalate: boolean | null;
   triage_reason_summary: string | null;
 }
@@ -107,6 +110,7 @@ export interface RecommendedAction {
 export interface TriageResult {
   category: Category;
   priority: Priority;
+  sentiment: Sentiment;
   should_escalate: boolean;
   reason_summary: string;
 }
@@ -116,6 +120,12 @@ export interface DraftResult {
   citations: string[];
   recommended_actions: RecommendedAction[];
   refused: boolean;
+}
+
+export interface TokenUsage {
+  input: number;
+  output: number;
+  estimated: boolean;
 }
 
 export interface AgentRunTrace {
@@ -128,6 +138,19 @@ export interface AgentRunTrace {
   guardrail_results: GuardrailResults;
   model_provider: string;
   model_name: string;
+  prompt_version: string | null;
+  token_usage: TokenUsage | null;
+  cost_estimate: number | null;
   latency_ms: number;
+  created_at: string;
+}
+
+export interface Feedback {
+  feedback_id: string;
+  ticket_id: string;
+  draft_id: string | null;
+  rating: number;
+  reason: string | null;
+  corrected_response: string | null;
   created_at: string;
 }

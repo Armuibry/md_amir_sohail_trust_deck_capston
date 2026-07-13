@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, ApiClientError, type Customer, type DraftResponse, type Order, type Ticket, type TriageResponse } from "../api.js";
+import { api, ApiClientError, type Customer, type DraftResponse, type Order, type Role, type Ticket, type TriageResponse } from "../api.js";
 import { TracePanel } from "../components/TracePanel.js";
 import { ToolActionPanel } from "../components/ToolActionPanel.js";
+import { DraftLifecyclePanel } from "../components/DraftLifecyclePanel.js";
 
-export function TicketDetail({ ticketId }: { ticketId: string }) {
+export function TicketDetail({ ticketId, role }: { ticketId: string; role: Role }) {
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [customer, setCustomer] = useState<Customer | undefined>();
   const [order, setOrder] = useState<Order | undefined>();
@@ -53,6 +54,7 @@ export function TicketDetail({ ticketId }: { ticketId: string }) {
         ticket_id: ticketId,
         category: t.ticket.triage_category ?? prev?.category ?? "general",
         priority: t.ticket.triage_priority ?? prev?.priority ?? "medium",
+        sentiment: t.ticket.triage_sentiment ?? prev?.sentiment ?? "neutral",
         should_escalate: !!t.ticket.triage_should_escalate,
         reason_summary: t.ticket.triage_reason_summary ?? prev?.reason_summary ?? "",
         run_id: prev?.run_id ?? res.run_id
@@ -107,6 +109,7 @@ export function TicketDetail({ ticketId }: { ticketId: string }) {
             <span className={`badge priority-${triage?.priority ?? ticket.triage_priority}`}>
               {triage?.priority ?? ticket.triage_priority}
             </span>{" "}
+            <span className="badge">{triage?.sentiment ?? ticket.triage_sentiment ?? "unknown"}</span>{" "}
             {(triage?.should_escalate ?? ticket.triage_should_escalate) && <span className="badge escalate">ESCALATE</span>}
           </p>
           <p className="muted">{triage?.reason_summary ?? ticket.triage_reason_summary}</p>
@@ -130,10 +133,15 @@ export function TicketDetail({ ticketId }: { ticketId: string }) {
             )}
           </p>
           <TracePanel runId={draft.run_id} />
+          <DraftLifecyclePanel
+            ticketId={ticketId}
+            draft={draft}
+            onUpdated={(status, body) => setDraft((prev) => (prev ? { ...prev, status, body } : prev))}
+          />
         </div>
       )}
 
-      <ToolActionPanel ticket={ticket} recommended={draft?.recommended_actions ?? []} />
+      <ToolActionPanel ticket={ticket} recommended={draft?.recommended_actions ?? []} role={role} />
     </div>
   );
 }

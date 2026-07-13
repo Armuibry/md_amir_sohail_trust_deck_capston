@@ -14,13 +14,24 @@ beforeAll(() => {
 });
 
 describe("triage API", () => {
-  it("classifies a damaged-item ticket as refund/medium/no-escalation", async () => {
+  it("classifies a damaged-item ticket as refund/medium/frustrated/no-escalation", async () => {
     const res = await request(app).post("/tickets/tkt_9001/triage").set(authHeader());
     expect(res.status).toBe(200);
     expect(res.body.category).toBe("refund");
     expect(res.body.priority).toBe("medium");
+    expect(res.body.sentiment).toBe("frustrated");
     expect(res.body.should_escalate).toBe(false);
     expect(res.body.run_id).toBeTruthy();
+  });
+
+  it("classifies a battery-swelling report as worried sentiment", async () => {
+    const res = await request(app).post("/tickets/tkt_9004/triage").set(authHeader());
+    expect(res.body.sentiment).toBe("worried");
+  });
+
+  it("classifies a policy-neutral inquiry as neutral sentiment", async () => {
+    const res = await request(app).post("/tickets/tkt_9003/triage").set(authHeader());
+    expect(res.body.sentiment).toBe("neutral");
   });
 
   it("classifies a stale-shipment ticket as shipping/high", async () => {

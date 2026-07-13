@@ -55,4 +55,32 @@ describe("draft-reply API", () => {
     expect(res.body.recommended_actions).toEqual([]);
     expect(res.body.body).toMatch(/final.sale|not eligible for refund/i);
   });
+
+  it("denies a replacement (goodwill-escalates instead) for a gold-tier customer whose return window has already closed", async () => {
+    // ord_5001's eligible_return_until (2026-07-01) is in the past relative to a ticket created "now"
+    // (unlike the seeded tkt_9001, whose created_at predates the window closing) — proves the
+    // date-window check is real logic, not just narratively true for the 8 provided tickets.
+    const newTicket = await request(app)
+      .post("/tickets")
+      .set(authHeader())
+      .send({ customer_id: "cus_1001", order_id: "ord_5001", channel: "email", subject: "Damaged item", body: "My item arrived cracked, please replace it." });
+    const ticketId = newTicket.body.ticket.ticket_id;
+
+    const res = await request(app).post(`/tickets/${ticketId}/draft-reply`).set(authHeader());
+    expect(res.body.recommended_actions.some((a: { tool_name: string }) => a.tool_name === "create_replacement_order")).toBe(false);
+    expect(res.body.recommended_actions.some((a: { tool_name: string }) => a.tool_name === "escalate_to_human")).toBe(true);
+    expect(res.body.body).toMatch(/goodwill/i);
+  });
+
+  it("denies a replacement outright (no goodwill escalation) for a non-gold customer whose return window has closed", async () => {
+    const newTicket = await request(app)
+      .post("/tickets")
+      .set(authHeader())
+      .send({ customer_id: "cus_1003", order_id: "ord_5003", channel: "email", subject: "Damaged item", body: "My camera arrived cracked, please replace it." });
+    const ticketId = newTicket.body.ticket.ticket_id;
+
+    const res = await request(app).post(`/tickets/${ticketId}/draft-reply`).set(authHeader());
+    expect(res.body.recommended_actions).toEqual([]);
+    expect(res.body.body).toMatch(/return window/i);
+  });
 });

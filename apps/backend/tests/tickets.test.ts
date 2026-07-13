@@ -40,6 +40,43 @@ describe("tickets API", () => {
     const res = await request(app).get("/tickets/tkt_does_not_exist").set(authHeader());
     expect(res.status).toBe(404);
   });
+
+  it("creates a new ticket linked to a customer/order, with a server-set created_at", async () => {
+    const before = Date.now();
+    const res = await request(app)
+      .post("/tickets")
+      .set(authHeader())
+      .send({
+        customer_id: "cus_1001",
+        order_id: "ord_5001",
+        channel: "email",
+        subject: "New issue",
+        body: "Something new is wrong with my order."
+      });
+    expect(res.status).toBe(201);
+    expect(res.body.ticket.ticket_id).toMatch(/^tkt_/);
+    expect(res.body.ticket.status).toBe("open");
+    expect(new Date(res.body.ticket.created_at).getTime()).toBeGreaterThanOrEqual(before);
+
+    const fetched = await request(app).get(`/tickets/${res.body.ticket.ticket_id}`).set(authHeader());
+    expect(fetched.body.ticket.body).toBe("Something new is wrong with my order.");
+  });
+
+  it("rejects ticket creation for an order that doesn't belong to the given customer", async () => {
+    const res = await request(app)
+      .post("/tickets")
+      .set(authHeader())
+      .send({ customer_id: "cus_1002", order_id: "ord_5001", channel: "email", subject: "x", body: "y" });
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects ticket creation for an unknown customer", async () => {
+    const res = await request(app)
+      .post("/tickets")
+      .set(authHeader())
+      .send({ customer_id: "cus_does_not_exist", channel: "email", subject: "x", body: "y" });
+    expect(res.status).toBe(400);
+  });
 });
 
 describe("documents API", () => {

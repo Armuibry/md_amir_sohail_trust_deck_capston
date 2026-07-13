@@ -1,4 +1,10 @@
-import type { Customer, DraftResult, GuardrailResults, Order, RetrievedDoc, TicketForAI, TriageResult } from "../types/index.js";
+import type { Customer, DraftResult, GuardrailResults, Order, RetrievedDoc, TicketForAI, TokenUsage, TriageResult } from "../types/index.js";
+
+export interface UsageInfo {
+  promptVersion: string;
+  tokenUsage: TokenUsage;
+  costEstimate: number;
+}
 
 export interface ClassifyInput {
   ticket: TicketForAI;
@@ -27,4 +33,6 @@ export interface AIProvider {
   readonly modelName: string;
   classify(input: ClassifyInput): Promise<TriageResult>;
   generateDraft(input: DraftInput): Promise<DraftResult>;
+  /** Usage/cost info for the most recently completed call on this provider instance, if available. */
+  getLastUsage(): UsageInfo | undefined;
 }

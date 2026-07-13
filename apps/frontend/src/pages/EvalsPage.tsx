@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, ApiClientError, type EvalReport } from "../api.js";
+import { api, ApiClientError, type EvalReport, type Role } from "../api.js";
 
 const METRIC_LABELS: Record<string, string> = {
   category_accuracy: "Category accuracy",
@@ -12,7 +12,8 @@ const METRIC_LABELS: Record<string, string> = {
   overall_pass_rate: "Overall pass rate"
 };
 
-export function EvalsPage() {
+export function EvalsPage({ role }: { role: Role }) {
+  const canRun = role === "admin";
   const [report, setReport] = useState<EvalReport | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,9 +42,13 @@ export function EvalsPage() {
       <div className="panel">
         <h3>Evaluation Runner</h3>
         <p className="muted">Runs every case in data/eval_cases.jsonl through the real triage + draft + guardrail pipeline (not a hardcoded answer key).</p>
-        <button className="primary" onClick={run} disabled={running}>
-          {running ? "Running evals..." : "Run Evals"}
-        </button>
+        {canRun ? (
+          <button className="primary" onClick={run} disabled={running}>
+            {running ? "Running evals..." : "Run Evals"}
+          </button>
+        ) : (
+          <p className="muted">Running evals requires the admin role.</p>
+        )}
         {error && <p className="error-text">{error}</p>}
       </div>
 

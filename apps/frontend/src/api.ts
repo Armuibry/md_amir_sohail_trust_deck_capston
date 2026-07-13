@@ -9,6 +9,15 @@ export function setToken(token: string | null): void {
   else localStorage.removeItem("trustdesk_token");
 }
 
+export function getRole(): Role | null {
+  return localStorage.getItem("trustdesk_role") as Role | null;
+}
+
+export function setRole(role: Role | null): void {
+  if (role) localStorage.setItem("trustdesk_role", role);
+  else localStorage.removeItem("trustdesk_role");
+}
+
 export class ApiClientError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -41,12 +50,23 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  login: (token: string) => request<{ token: string; role: string }>("/auth/login", { method: "POST", body: JSON.stringify({ token }) }),
+  login: (token: string) => request<{ token: string; role: Role }>("/auth/login", { method: "POST", body: JSON.stringify({ token }) }),
   listTickets: () => request<{ tickets: Ticket[] }>("/tickets"),
   getTicket: (ticketId: string) => request<{ ticket: Ticket; customer?: Customer; order?: Order }>(`/tickets/${ticketId}`),
+  createTicket: (input: { customer_id: string; order_id?: string; channel: string; subject: string; body: string }) =>
+    request<{ ticket: Ticket }>("/tickets", { method: "POST", body: JSON.stringify(input) }),
   triage: (ticketId: string) => request<TriageResponse>(`/tickets/${ticketId}/triage`, { method: "POST" }),
   draftReply: (ticketId: string) => request<DraftResponse>(`/tickets/${ticketId}/draft-reply`, { method: "POST" }),
+  approveDraft: (draftId: string, reviewer_id: string, reason?: string) =>
+    request<DraftRecord>(`/drafts/${draftId}/approve`, { method: "POST", body: JSON.stringify({ reviewer_id, reason }) }),
+  rejectDraft: (draftId: string, reviewer_id: string, reason?: string) =>
+    request<DraftRecord>(`/drafts/${draftId}/reject`, { method: "POST", body: JSON.stringify({ reviewer_id, reason }) }),
+  editDraft: (draftId: string, body: string) => request<DraftRecord>(`/drafts/${draftId}/edit`, { method: "POST", body: JSON.stringify({ body }) }),
+  sendDraft: (draftId: string) => request<DraftRecord>(`/drafts/${draftId}/send`, { method: "POST" }),
   searchDocs: (q: string) => request<{ query: string; results: RetrievedDoc[] }>(`/documents/search?q=${encodeURIComponent(q)}`),
+  listDocs: () => request<{ documents: KnowledgeDocSummary[] }>("/documents"),
+  ingestDocument: (doc: { doc_id: string; title: string; content: string; source_path?: string }) =>
+    request<{ ingested: number; document_ids: string[] }>("/documents/ingest", { method: "POST", body: JSON.stringify({ documents: [doc] }) }),
   toolCatalog: () => request<{ tools: ToolCatalogEntry[] }>("/tool-actions/catalog"),
   listToolActions: (ticketId?: string) =>
     request<{ actions: ToolAction[] }>(`/tool-actions${ticketId ? `?ticket_id=${ticketId}` : ""}`),
@@ -56,11 +76,17 @@ export const api = {
     request<ToolAction>(`/tool-actions/${actionId}/approve`, { method: "POST", body: JSON.stringify({ reviewer_id, decision, reason }) }),
   executeToolAction: (actionId: string) => request<ToolAction>(`/tool-actions/${actionId}/execute`, { method: "POST" }),
   getTrace: (runId: string) => request<AgentRunTrace>(`/traces/${runId}`),
+  listTraces: (limit = 50) => request<{ traces: AgentRunTrace[] }>(`/traces?limit=${limit}`),
+  submitFeedback: (input: { ticket_id: string; draft_id?: string; rating: number; reason?: string; corrected_response?: string }) =>
+    request<FeedbackRecord>("/feedback", { method: "POST", body: JSON.stringify(input) }),
+  listFeedback: (ticketId?: string) => request<{ feedback: FeedbackRecord[] }>(`/feedback${ticketId ? `?ticket_id=${ticketId}` : ""}`),
   startEvalRun: () => request<{ eval_run_id: string; status: string }>("/eval-runs", { method: "POST" }),
   getEvalRun: (evalRunId: string) => request<EvalReport>(`/eval-runs/${evalRunId}`)
 };
 
 // ---- Shared types (mirrors backend/src/types) ----
+
+export type Role = "support_agent" | "support_manager" | "admin";
 
 export interface Ticket {
   ticket_id: string;
@@ -73,6 +99,7 @@ export interface Ticket {
   status: string;
   triage_category: string | null;
   triage_priority: string | null;
+  triage_sentiment: string | null;
   triage_should_escalate: boolean | null;
   triage_reason_summary: string | null;
 }
@@ -121,9 +148,38 @@ export interface TriageResponse {
   ticket_id: string;
   category: string;
   priority: string;
+  sentiment: string;
   should_escalate: boolean;
   reason_summary: string;
   run_id: string;
+}
+
+export interface DraftRecord {
+  draft_id: string;
+  ticket_id: string;
+  status: string;
+  body: string;
+  citations: string[];
+  recommended_actions: RecommendedAction[];
+  run_id: string | null;
+  created_at: string;
+}
+
+export interface FeedbackRecord {
+  feedback_id: string;
+  ticket_id: string;
+  draft_id: string | null;
+  rating: number;
+  reason: string | null;
+  corrected_response: string | null;
+  created_at: string;
+}
+
+export interface KnowledgeDocSummary {
+  doc_id: string;
+  title: string;
+  version: string | null;
+  audience: string | null;
 }
 
 export interface RecommendedAction {
@@ -177,6 +233,12 @@ export interface GuardrailResults {
   notes: string[];
 }
 
+export interface TokenUsage {
+  input: number;
+  output: number;
+  estimated: boolean;
+}
+
 export interface AgentRunTrace {
   run_id: string;
   ticket_id: string;
@@ -187,6 +249,9 @@ export interface AgentRunTrace {
   guardrail_results: GuardrailResults;
   model_provider: string;
   model_name: string;
+  prompt_version: string | null;
+  token_usage: TokenUsage | null;
+  cost_estimate: number | null;
   latency_ms: number;
   created_at: string;
 }

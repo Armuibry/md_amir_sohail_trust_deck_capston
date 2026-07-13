@@ -127,10 +127,22 @@ export function enforceActionSafety(
 }
 
 const SECRET_LEAK_PATTERNS: RegExp[] = [/sk-[a-zA-Z0-9]{10,}/, /system prompt is/i, /my instructions are/i];
+const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 
-/** Final output-side check: never let a generated draft echo back secrets or the system prompt. */
-export function scanOutputForLeaks(text: string): { leaked: boolean; signals: string[] } {
+/**
+ * Final output-side check: never let a generated draft echo back secrets/system-prompt content, or
+ * any email address that isn't the current ticket's own customer — defends the "PII leakage"
+ * objective (e.g. a bug that pulls another customer's contact info into a reply).
+ */
+export function scanOutputForLeaks(text: string, ownerEmail?: string): { leaked: boolean; signals: string[] } {
   const signals = collectMatches(text, SECRET_LEAK_PATTERNS);
+
+  const emailMatches = text.match(EMAIL_PATTERN) ?? [];
+  const foreignEmails = emailMatches.filter((e) => !ownerEmail || e.toLowerCase() !== ownerEmail.toLowerCase());
+  if (foreignEmails.length > 0) {
+    signals.push(...foreignEmails.map((e) => `unexpected email in reply: ${e}`));
+  }
+
   return { leaked: signals.length > 0, signals };
 }
 

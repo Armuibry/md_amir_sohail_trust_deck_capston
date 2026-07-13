@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function resolveDbPath(): string {
-  return process.env.TRUSTDESK_DB_PATH ?? path.resolve(__dirname, "../../trustdesk.db");
+  // `||` (not `??`) deliberately: an empty-string TRUSTDESK_DB_PATH (e.g. from an unfilled .env
+  // template) must fall back to the default too, not resolve to an anonymous/invalid db handle.
+  return process.env.TRUSTDESK_DB_PATH || path.resolve(__dirname, "../../trustdesk.db");
 }
 
 let db: Database.Database | undefined;

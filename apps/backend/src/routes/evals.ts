@@ -1,10 +1,11 @@
 import { Router } from "express";
 import { getEvalRun, startEvalRunAsync } from "../services/evalRunner.js";
 import { ApiError } from "../middleware/errorHandler.js";
+import { requireRole } from "../middleware/auth.js";
 
 export const evalsRouter = Router();
 
-evalsRouter.post("/", (_req, res) => {
+evalsRouter.post("/", requireRole("admin"), (_req, res) => {
   const { eval_run_id, status } = startEvalRunAsync();
   res.status(202).json({ eval_run_id, status });
 });

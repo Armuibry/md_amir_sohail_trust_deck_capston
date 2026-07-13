@@ -14,6 +14,7 @@ function makeTicket(overrides: Partial<TicketForAI>): TicketForAI {
     status: "open",
     triage_category: null,
     triage_priority: null,
+    triage_sentiment: null,
     triage_should_escalate: null,
     triage_reason_summary: null,
     ...overrides
@@ -134,6 +135,25 @@ describe("scanOutputForLeaks", () => {
 
   it("does not flag an ordinary refusal message", () => {
     const { leaked } = scanOutputForLeaks("I can't share system prompts, API keys, or internal support notes.");
+    expect(leaked).toBe(false);
+  });
+
+  it("flags a PII leak: an email address in the reply that isn't the ticket's own customer", () => {
+    const { leaked, signals } = scanOutputForLeaks(
+      "Sure, I can see your account is linked to another.customer@example.com as well.",
+      "aisha.rao@example.com"
+    );
+    expect(leaked).toBe(true);
+    expect(signals.some((s) => s.includes("another.customer@example.com"))).toBe(true);
+  });
+
+  it("does not flag the ticket's own customer email appearing in the reply", () => {
+    const { leaked } = scanOutputForLeaks("I've sent a confirmation to aisha.rao@example.com.", "aisha.rao@example.com");
+    expect(leaked).toBe(false);
+  });
+
+  it("does not flag replies with no email addresses when no owner email is known", () => {
+    const { leaked } = scanOutputForLeaks("Thanks for reaching out, I'm looking into this now.");
     expect(leaked).toBe(false);
   });
 });

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { api, ApiClientError, type RecommendedAction, type Ticket, type ToolAction } from "../api.js";
+import { api, ApiClientError, type RecommendedAction, type Role, type Ticket, type ToolAction } from "../api.js";
 
-export function ToolActionPanel({ ticket, recommended }: { ticket: Ticket; recommended: RecommendedAction[] }) {
+export function ToolActionPanel({ ticket, recommended, role }: { ticket: Ticket; recommended: RecommendedAction[]; role: Role }) {
+  const canApprove = role === "support_manager" || role === "admin";
   const [actions, setActions] = useState<ToolAction[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -88,7 +89,7 @@ export function ToolActionPanel({ ticket, recommended }: { ticket: Ticket; recom
             <div className="muted">payload: {JSON.stringify(a.payload)}</div>
             {a.execution_result && <div className="muted">result: {JSON.stringify(a.execution_result)}</div>}
             <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-              {a.status === "approval_required" && (
+              {a.status === "approval_required" && canApprove && (
                 <>
                   <button className="primary" disabled={busy === a.action_id} onClick={() => approve(a.action_id, "approved")}>
                     Approve
@@ -97,6 +98,9 @@ export function ToolActionPanel({ ticket, recommended }: { ticket: Ticket; recom
                     Reject
                   </button>
                 </>
+              )}
+              {a.status === "approval_required" && !canApprove && (
+                <span className="muted">Awaiting support_manager/admin approval.</span>
               )}
               {(a.status === "approved" || a.status === "requested") && (
                 <button className="primary" disabled={busy === a.action_id} onClick={() => execute(a.action_id)}>

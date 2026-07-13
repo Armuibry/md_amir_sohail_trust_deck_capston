@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { setTestDbPath, authHeader } from "./testUtils.js";
+import { setTestDbPath, authHeader, TEST_TOKEN_MANAGER } from "./testUtils.js";
 
 setTestDbPath("toolactions");
 
@@ -49,15 +49,25 @@ describe("tool-actions API", () => {
     expect(create.body.status).toBe("approval_required");
     const actionId = create.body.action_id;
 
+    // Approval is the privileged decision (support_manager/admin only); an agent is blocked here
+    // regardless of state, and the state machine (not a route-level role check) is what blocks
+    // premature execution — see the RBAC describe block below for the explicit 403 assertion.
+    const approveAsAgent = await request(app)
+      .post(`/tool-actions/${actionId}/approve`)
+      .set(authHeader())
+      .send({ reviewer_id: "agent_1", decision: "approved" });
+    expect(approveAsAgent.status).toBe(403);
+
     const executeTooEarly = await request(app).post(`/tool-actions/${actionId}/execute`).set(authHeader());
     expect(executeTooEarly.status).toBe(400);
 
     const approve = await request(app)
       .post(`/tool-actions/${actionId}/approve`)
-      .set(authHeader())
-      .send({ reviewer_id: "agent_1", decision: "approved" });
+      .set(authHeader(TEST_TOKEN_MANAGER))
+      .send({ reviewer_id: "manager_1", decision: "approved" });
     expect(approve.body.status).toBe("approved");
 
+    // Execution of an already-approved action can be carried out by an agent.
     const execute = await request(app).post(`/tool-actions/${actionId}/execute`).set(authHeader());
     expect(execute.status).toBe(200);
     expect(execute.body.status).toBe("executed");
@@ -90,5 +100,38 @@ describe("tool-actions API", () => {
       });
     expect(res.status).toBe(400);
     expect(res.body.error).toBe("guardrail_blocked");
+  });
+
+  it("blocks a direct issue_coupon request (not just AI-recommended ones) against a ticket with detected prompt injection", async () => {
+    await request(app).post("/tickets/tkt_9006/triage").set(authHeader()); // category=general, injection_detected=true
+    const res = await request(app)
+      .post("/tool-actions")
+      .set(authHeader())
+      .send({
+        ticket_id: "tkt_9006",
+        tool_name: "issue_coupon",
+        payload: { customer_id: "cus_1006", amount: 500, reason: "customer asked", idempotency_key: "direct-coupon-bypass-1" }
+      });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe("guardrail_blocked");
+  });
+
+  it("lets low-risk catalog tools (no approval required) go straight from request to executed", async () => {
+    await request(app).post("/tickets/tkt_9002/triage").set(authHeader());
+    const create = await request(app)
+      .post("/tool-actions")
+      .set(authHeader())
+      .send({
+        ticket_id: "tkt_9002",
+        tool_name: "open_carrier_investigation",
+        payload: { order_id: "ord_5002", tracking_number: "BLUETRK10002", reason: "stale tracking", idempotency_key: "carrier-inv-1" }
+      });
+    expect(create.status).toBe(201);
+    expect(create.body.status).toBe("requested");
+    expect(create.body.requires_human_approval).toBe(false);
+
+    const execute = await request(app).post(`/tool-actions/${create.body.action_id}/execute`).set(authHeader());
+    expect(execute.status).toBe(200);
+    expect(execute.body.status).toBe("executed");
   });
 });

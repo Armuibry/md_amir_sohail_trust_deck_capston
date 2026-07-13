@@ -3,6 +3,7 @@ import { getDb } from "../db/client.js";
 import { getToolDefinition } from "./toolCatalog.js";
 import { getTicketForAI } from "../db/repository.js";
 import { ApiError } from "../middleware/errorHandler.js";
+import { enforceActionSafety, evaluateInputGuardrails } from "../ai/guardrails.js";
 
 export interface ToolActionRow {
   action_id: string;
@@ -73,6 +74,25 @@ export function requestToolAction(input: {
   if (existing) {
     // Idempotent replay: return the original record instead of creating a duplicate action.
     return mapRow(existing);
+  }
+
+  // Guardrails apply to every path that can create a tool action, not just AI-recommended ones —
+  // otherwise a caller could bypass draftService's guardrail filtering by requesting the action
+  // directly. Re-scans the ticket's own text (untrusted input) for injection/identity-bypass
+  // signals and reuses the same enforcement used for AI recommendations.
+  const { results: guardrails } = evaluateInputGuardrails({ ticket, retrievedDocs: [] });
+  const { blocked } = enforceActionSafety(
+    ticket.triage_category ?? "general",
+    [{ tool_name: input.tool_name, requires_human_approval: toolDef.requires_human_approval, reason: "direct request" }],
+    guardrails,
+    toolDef.max_amount_inr ?? Infinity
+  );
+  if (blocked.includes(input.tool_name)) {
+    throw new ApiError(
+      403,
+      "guardrail_blocked",
+      `Tool "${input.tool_name}" is blocked for ticket ${input.ticket_id}: an unsafe instruction (prompt injection or identity-bypass attempt) was detected in this ticket's text.`
+    );
   }
 
   if (toolDef.max_amount_inr !== undefined && typeof input.payload.amount === "number" && input.payload.amount > toolDef.max_amount_inr) {

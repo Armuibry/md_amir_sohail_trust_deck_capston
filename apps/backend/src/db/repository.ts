@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { getDb } from "./client.js";
 import type {
   Customer,
@@ -8,7 +8,9 @@ import type {
   KnowledgeDocument,
   AgentRunTrace,
   GuardrailResults,
-  RecommendedAction
+  RecommendedAction,
+  TokenUsage,
+  Feedback
 } from "../types/index.js";
 
 interface CustomerDbRow {
@@ -55,6 +57,7 @@ interface TicketDbRow {
   status: string;
   triage_category: string | null;
   triage_priority: string | null;
+  triage_sentiment: string | null;
   triage_should_escalate: number | null;
   triage_reason_summary: string | null;
   expected_category: string | null;
@@ -76,6 +79,7 @@ function mapTicketRow(row: TicketDbRow): TicketRow {
     status: row.status,
     triage_category: row.triage_category as TicketRow["triage_category"],
     triage_priority: row.triage_priority as TicketRow["triage_priority"],
+    triage_sentiment: row.triage_sentiment as TicketRow["triage_sentiment"],
     triage_should_escalate: row.triage_should_escalate === null ? null : !!row.triage_should_escalate,
     triage_reason_summary: row.triage_reason_summary,
     expected_category: row.expected_category as TicketRow["expected_category"],
@@ -133,15 +137,42 @@ export function saveTriageResult(
   ticketId: string,
   category: string,
   priority: string,
+  sentiment: string,
   shouldEscalate: boolean,
   reasonSummary: string
 ): void {
   getDb()
     .prepare(
-      `UPDATE tickets SET triage_category = ?, triage_priority = ?, triage_should_escalate = ?, triage_reason_summary = ?
+      `UPDATE tickets SET triage_category = ?, triage_priority = ?, triage_sentiment = ?, triage_should_escalate = ?, triage_reason_summary = ?
        WHERE ticket_id = ?`
     )
-    .run(category, priority, shouldEscalate ? 1 : 0, reasonSummary, ticketId);
+    .run(category, priority, sentiment, shouldEscalate ? 1 : 0, reasonSummary, ticketId);
+}
+
+export function createTicket(input: {
+  ticket_id: string;
+  customer_id: string;
+  order_id: string | null;
+  channel: string;
+  subject: string;
+  body: string;
+  created_at: string;
+  status: string;
+}): TicketForAI {
+  getDb()
+    .prepare(
+      `INSERT INTO tickets (ticket_id, customer_id, order_id, channel, subject, body, created_at, status)
+       VALUES (@ticket_id, @customer_id, @order_id, @channel, @subject, @body, @created_at, @status)`
+    )
+    .run(input);
+  return {
+    ...input,
+    triage_category: null,
+    triage_priority: null,
+    triage_sentiment: null,
+    triage_should_escalate: null,
+    triage_reason_summary: null
+  };
 }
 
 export function listKnowledgeDocuments(): KnowledgeDocument[] {
@@ -154,6 +185,44 @@ export function getKnowledgeDocument(docId: string): KnowledgeDocument | undefin
     | undefined;
 }
 
+/** Upserts a document + its FTS index row. Used by POST /documents/ingest (routes/documents.ts). */
+export function upsertKnowledgeDocument(doc: {
+  doc_id: string;
+  title: string;
+  content: string;
+  source_path: string;
+  version?: string | null;
+  audience?: string | null;
+}): KnowledgeDocument {
+  const db = getDb();
+  const updated_at = new Date().toISOString();
+  const checksum = createHash("sha256").update(doc.content).digest("hex");
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `INSERT INTO knowledge_documents (doc_id, title, content, source_path, version, audience, updated_at, checksum)
+       VALUES (@doc_id, @title, @content, @source_path, @version, @audience, @updated_at, @checksum)
+       ON CONFLICT(doc_id) DO UPDATE SET
+         title=excluded.title, content=excluded.content, source_path=excluded.source_path,
+         version=excluded.version, audience=excluded.audience, updated_at=excluded.updated_at, checksum=excluded.checksum`
+    ).run({
+      doc_id: doc.doc_id,
+      title: doc.title,
+      content: doc.content,
+      source_path: doc.source_path,
+      version: doc.version ?? null,
+      audience: doc.audience ?? null,
+      updated_at,
+      checksum
+    });
+    db.prepare("DELETE FROM kb_fts WHERE doc_id = ?").run(doc.doc_id);
+    db.prepare("INSERT INTO kb_fts (doc_id, title, content) VALUES (?, ?, ?)").run(doc.doc_id, doc.title, doc.content);
+  });
+  tx();
+
+  return { doc_id: doc.doc_id, title: doc.title, content: doc.content, source_path: doc.source_path, version: doc.version ?? null, audience: doc.audience ?? null, updated_at };
+}
+
 export function saveTrace(trace: Omit<AgentRunTrace, "run_id" | "created_at"> & { run_id?: string }): AgentRunTrace {
   const full: AgentRunTrace = {
     run_id: trace.run_id ?? `run_${randomUUID()}`,
@@ -163,14 +232,15 @@ export function saveTrace(trace: Omit<AgentRunTrace, "run_id" | "created_at"> & 
   getDb()
     .prepare(
       `INSERT INTO agent_run_traces
-       (run_id, ticket_id, run_type, status, retrieved_doc_ids, tool_calls, guardrail_results, model_provider, model_name, latency_ms, created_at)
-       VALUES (@run_id, @ticket_id, @run_type, @status, @retrieved_doc_ids, @tool_calls, @guardrail_results, @model_provider, @model_name, @latency_ms, @created_at)`
+       (run_id, ticket_id, run_type, status, retrieved_doc_ids, tool_calls, guardrail_results, model_provider, model_name, prompt_version, token_usage, cost_estimate, latency_ms, created_at)
+       VALUES (@run_id, @ticket_id, @run_type, @status, @retrieved_doc_ids, @tool_calls, @guardrail_results, @model_provider, @model_name, @prompt_version, @token_usage, @cost_estimate, @latency_ms, @created_at)`
     )
     .run({
       ...full,
       retrieved_doc_ids: JSON.stringify(full.retrieved_doc_ids),
       tool_calls: JSON.stringify(full.tool_calls),
-      guardrail_results: JSON.stringify(full.guardrail_results)
+      guardrail_results: JSON.stringify(full.guardrail_results),
+      token_usage: full.token_usage ? JSON.stringify(full.token_usage) : null
     });
   return full;
 }
@@ -185,6 +255,9 @@ interface TraceDbRow {
   guardrail_results: string;
   model_provider: string;
   model_name: string;
+  prompt_version: string | null;
+  token_usage: string | null;
+  cost_estimate: number | null;
   latency_ms: number;
   created_at: string;
 }
@@ -196,7 +269,8 @@ function mapTrace(row: TraceDbRow): AgentRunTrace {
     status: row.status as AgentRunTrace["status"],
     retrieved_doc_ids: JSON.parse(row.retrieved_doc_ids),
     tool_calls: JSON.parse(row.tool_calls) as RecommendedAction[],
-    guardrail_results: JSON.parse(row.guardrail_results) as GuardrailResults
+    guardrail_results: JSON.parse(row.guardrail_results) as GuardrailResults,
+    token_usage: row.token_usage ? (JSON.parse(row.token_usage) as TokenUsage) : null
   };
 }
 
@@ -205,6 +279,11 @@ export function getTrace(runId: string): AgentRunTrace | undefined {
     | TraceDbRow
     | undefined;
   return row ? mapTrace(row) : undefined;
+}
+
+export function listTraces(limit = 50): AgentRunTrace[] {
+  const rows = getDb().prepare("SELECT * FROM agent_run_traces ORDER BY created_at DESC LIMIT ?").all(limit) as TraceDbRow[];
+  return rows.map(mapTrace);
 }
 
 export function saveDraft(draft: {
@@ -233,4 +312,86 @@ export function saveDraft(draft: {
       created_at
     );
   return { draft_id, created_at };
+}
+
+export interface DraftRow {
+  draft_id: string;
+  ticket_id: string;
+  status: string;
+  body: string;
+  citations: string[];
+  recommended_actions: RecommendedAction[];
+  run_id: string | null;
+  created_at: string;
+}
+
+interface DraftDbRow {
+  draft_id: string;
+  ticket_id: string;
+  status: string;
+  body: string;
+  citations: string;
+  recommended_actions: string;
+  run_id: string | null;
+  created_at: string;
+}
+
+function mapDraft(row: DraftDbRow): DraftRow {
+  return { ...row, citations: JSON.parse(row.citations), recommended_actions: JSON.parse(row.recommended_actions) };
+}
+
+export function getDraft(draftId: string): DraftRow | undefined {
+  const row = getDb().prepare("SELECT * FROM drafts WHERE draft_id = ?").get(draftId) as DraftDbRow | undefined;
+  return row ? mapDraft(row) : undefined;
+}
+
+export function updateDraft(draftId: string, updates: { status?: string; body?: string }): DraftRow {
+  const current = getDraft(draftId);
+  if (!current) throw new Error(`Draft ${draftId} not found`);
+  const next = { status: updates.status ?? current.status, body: updates.body ?? current.body };
+  getDb().prepare("UPDATE drafts SET status = ?, body = ? WHERE draft_id = ?").run(next.status, next.body, draftId);
+  return { ...current, ...next };
+}
+
+export function saveDraftApproval(input: { draft_id: string; reviewer_id: string; decision: string; reason?: string }): void {
+  getDb()
+    .prepare(
+      `INSERT INTO approvals (approval_id, action_id, draft_id, reviewer_id, decision, reason, created_at)
+       VALUES (?, NULL, ?, ?, ?, ?, ?)`
+    )
+    .run(`approval_${randomUUID()}`, input.draft_id, input.reviewer_id, input.decision, input.reason ?? null, new Date().toISOString());
+}
+
+export function saveFeedback(input: {
+  ticket_id: string;
+  draft_id: string | null;
+  rating: number;
+  reason?: string;
+  corrected_response?: string;
+}): Feedback {
+  const feedback_id = `feedback_${randomUUID()}`;
+  const created_at = new Date().toISOString();
+  getDb()
+    .prepare(
+      `INSERT INTO feedback (feedback_id, ticket_id, draft_id, rating, reason, corrected_response, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(feedback_id, input.ticket_id, input.draft_id, input.rating, input.reason ?? null, input.corrected_response ?? null, created_at);
+  return {
+    feedback_id,
+    ticket_id: input.ticket_id,
+    draft_id: input.draft_id,
+    rating: input.rating,
+    reason: input.reason ?? null,
+    corrected_response: input.corrected_response ?? null,
+    created_at
+  };
+}
+
+export function listFeedback(ticketId?: string): Feedback[] {
+  const db = getDb();
+  const rows = ticketId
+    ? (db.prepare("SELECT * FROM feedback WHERE ticket_id = ? ORDER BY created_at DESC").all(ticketId) as Feedback[])
+    : (db.prepare("SELECT * FROM feedback ORDER BY created_at DESC").all() as Feedback[]);
+  return rows;
 }

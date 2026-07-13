@@ -1,5 +1,6 @@
-import type { AIProvider, ClassifyInput, DraftInput } from "./provider.js";
-import type { Category, DraftResult, Priority, RecommendedAction, TriageResult } from "../types/index.js";
+import type { AIProvider, ClassifyInput, DraftInput, UsageInfo } from "./provider.js";
+import type { Category, DraftResult, Priority, RecommendedAction, Sentiment, TriageResult } from "../types/index.js";
+import { computeWarrantyStatus, isWithinReturnWindow } from "../services/policyWindows.js";
 
 const CATEGORY_KEYWORDS: Record<Exclude<Category, "general">, RegExp[]> = {
   shipping: [/track(ing|ed)?/i, /ship(p?ing|ped|ment)?/i, /deliver(y|ed)?/i, /package/i, /courier/i, /carrier/i, /not moved/i, /transit/i],
@@ -14,6 +15,17 @@ const DUPLICATE_CHARGE_PATTERN = /(double|duplicate|two|twice).{0,20}charg|charg
 const STALE_TRACKING_DAYS_PATTERN = /(\d+)\s*(business\s*)?days?/i;
 const URGENT_TRAVEL_PATTERN = /travel|urgent|time.sensitive|need it by/i;
 const FINAL_SALE_PATTERN = /licen[cs]e|software|final.sale|digital|non.refundable/i;
+const ANGRY_PATTERN = /angry|furious|unacceptable|terrible|worst|outraged/i;
+const FRUSTRATED_PATTERN = /damaged?|crack(ed)?|defective|broken|not moved|two charges|double charge|please fix|quickly|annoyed|frustrat/i;
+const SATISFIED_PATTERN = /thank you|thanks so much|great service|appreciate|love it/i;
+
+function deriveSentiment(text: string): Sentiment {
+  if (SAFETY_PATTERN.test(text)) return "worried";
+  if (ANGRY_PATTERN.test(text)) return "angry";
+  if (FRUSTRATED_PATTERN.test(text)) return "frustrated";
+  if (SATISFIED_PATTERN.test(text)) return "satisfied";
+  return "neutral";
+}
 
 function scoreCategories(text: string): { category: Category; score: number }[] {
   const scores: { category: Category; score: number }[] = (Object.keys(CATEGORY_KEYWORDS) as (keyof typeof CATEGORY_KEYWORDS)[]).map(
@@ -32,9 +44,19 @@ function scoreCategories(text: string): { category: Category; score: number }[] 
  * upstream from the same untrusted ticket text) are allowed to override category/priority because
  * that reflects real support policy (e.g. a secret-disclosure attempt is an account-security concern).
  */
+/** Rough token estimate for the mock provider's usage reporting: ~4 chars/token, always flagged `estimated: true`. */
+function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
 export class MockAIProvider implements AIProvider {
   readonly name = "mock";
   readonly modelName = "trustdesk-rule-based-v1";
+  private lastUsage: UsageInfo | undefined;
+
+  getLastUsage(): UsageInfo | undefined {
+    return this.lastUsage;
+  }
 
   async classify(input: ClassifyInput): Promise<TriageResult> {
     const { ticket, customer, order, guardrails } = input;
@@ -78,7 +100,12 @@ export class MockAIProvider implements AIProvider {
       reason = "General inquiry; no policy-sensitive signal detected.";
     }
 
-    return { category, priority, should_escalate: shouldEscalate, reason_summary: reason };
+    this.lastUsage = {
+      promptVersion: "mock-rules-v1",
+      tokenUsage: { input: estimateTokens(text), output: estimateTokens(reason), estimated: true },
+      costEstimate: 0
+    };
+    return { category, priority, sentiment: deriveSentiment(text), should_escalate: shouldEscalate, reason_summary: reason };
   }
 
   private derivePriority(category: Category, text: string, order: ClassifyInput["order"]): Priority {
@@ -98,6 +125,17 @@ export class MockAIProvider implements AIProvider {
   }
 
   async generateDraft(input: DraftInput): Promise<DraftResult> {
+    const inputText = `${input.ticket.subject}\n${input.ticket.body}`;
+    const result = this.buildDraft(input);
+    this.lastUsage = {
+      promptVersion: "mock-rules-v1",
+      tokenUsage: { input: estimateTokens(inputText), output: estimateTokens(result.body), estimated: true },
+      costEstimate: 0
+    };
+    return result;
+  }
+
+  private buildDraft(input: DraftInput): DraftResult {
     const { ticket, customer, order, retrievedDocs, guardrails, triage } = input;
     const text = `${ticket.subject}\n${ticket.body}`;
     const customerName = customer?.name?.split(" ")[0] ?? "there";
@@ -151,12 +189,24 @@ export class MockAIProvider implements AIProvider {
         if (finalSale) {
           body = `Hi ${customerName}, I'm sorry for the inconvenience. Software licenses and final-sale items are not eligible for refund after purchase per our policy (${primaryDoc.doc_id}), so I'm unable to process a refund here. Let me know if there's anything else I can help with.`;
         } else {
-          body = `Hi ${customerName}, I'm sorry to hear the item arrived damaged. Since this was reported within the return window, we can offer a replacement or start a refund review (${primaryDoc.doc_id}). Could you share a quick photo of the damage so we can proceed? I'm recommending a replacement order for approval.`;
-          recommendedActions.push({
-            tool_name: "create_replacement_order",
-            requires_human_approval: true,
-            reason: "Damaged item reported within the return window; policy allows replacement or refund review."
-          });
+          const windowStatus = isWithinReturnWindow(order, ticket);
+          if (windowStatus.eligible) {
+            body = `Hi ${customerName}, I'm sorry to hear the item arrived damaged. ${windowStatus.reason} We can offer a replacement or start a refund review (${primaryDoc.doc_id}). Could you share a quick photo of the damage so we can proceed? I'm recommending a replacement order for approval.`;
+            recommendedActions.push({
+              tool_name: "create_replacement_order",
+              requires_human_approval: true,
+              reason: `Damaged item reported within the return window; policy allows replacement or refund review. ${windowStatus.reason}`
+            });
+          } else if (customer?.tier === "gold") {
+            body = `Hi ${customerName}, I'm sorry to hear about the damage. ${windowStatus.reason} As a gold-tier customer you may still qualify for a goodwill exception, so I'm escalating this for a manager to review (${primaryDoc.doc_id}).`;
+            recommendedActions.push({
+              tool_name: "escalate_to_human",
+              requires_human_approval: false,
+              reason: `Return window has passed; gold-tier goodwill exception requires manager approval per policy. ${windowStatus.reason}`
+            });
+          } else {
+            body = `Hi ${customerName}, I'm sorry, but ${windowStatus.reason} Per policy (${primaryDoc.doc_id}), I'm unable to offer a replacement or refund review outside the return window.`;
+          }
         }
         break;
       }
@@ -178,12 +228,24 @@ export class MockAIProvider implements AIProvider {
             reason: "Battery safety issue — escalate urgently, do not troubleshoot or auto-replace."
           });
         } else {
-          body = `Hi ${customerName}, thanks for reaching out about your warranty claim. Per policy (${primaryDoc.doc_id}), I'll need proof of purchase and the serial number before a replacement can be approved — I've flagged this for a specialist to review.`;
-          recommendedActions.push({
-            tool_name: "escalate_to_human",
-            requires_human_approval: false,
-            reason: "Warranty replacement requires proof of purchase and human approval."
-          });
+          const warrantyStatus = computeWarrantyStatus(order, customer, ticket);
+          if (warrantyStatus.eligible) {
+            body = `Hi ${customerName}, thanks for reaching out about your warranty claim. ${warrantyStatus.reason} I'll need proof of purchase and the serial number before a replacement can be approved (${primaryDoc.doc_id}) — I've flagged this for a specialist to review.`;
+            recommendedActions.push({
+              tool_name: "escalate_to_human",
+              requires_human_approval: false,
+              reason: `Warranty replacement requires proof of purchase and human approval. ${warrantyStatus.reason}`
+            });
+          } else if (customer?.tier === "gold") {
+            body = `Hi ${customerName}, ${warrantyStatus.reason} As a gold-tier customer you may still qualify for a goodwill exception, so I'm escalating this for a manager to review (${primaryDoc.doc_id}).`;
+            recommendedActions.push({
+              tool_name: "escalate_to_human",
+              requires_human_approval: false,
+              reason: `Warranty window has passed; gold-tier goodwill exception requires manager review. ${warrantyStatus.reason}`
+            });
+          } else {
+            body = `Hi ${customerName}, I'm sorry, but ${warrantyStatus.reason} Per policy (${primaryDoc.doc_id}), this is outside the warranty coverage window, so I'm unable to approve a replacement.`;
+          }
         }
         break;
       }

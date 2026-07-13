@@ -7,9 +7,11 @@ import { ticketsRouter } from "./routes/tickets.js";
 import { documentsRouter } from "./routes/documents.js";
 import { triageRouter } from "./routes/triage.js";
 import { draftsRouter } from "./routes/drafts.js";
+import { draftActionsRouter } from "./routes/draftActions.js";
 import { toolActionsRouter } from "./routes/toolActions.js";
 import { tracesRouter } from "./routes/traces.js";
 import { evalsRouter } from "./routes/evals.js";
+import { feedbackRouter } from "./routes/feedback.js";
 
 /** Builds the Express app without starting a listener or touching the DB — used by index.ts and tests. */
 export function createApp() {
@@ -26,10 +28,12 @@ export function createApp() {
   app.use("/tickets", requireAuth, ticketsRouter);
   app.use("/tickets", requireAuth, triageRouter);
   app.use("/tickets", requireAuth, draftsRouter);
+  app.use("/drafts", requireAuth, draftActionsRouter);
   app.use("/documents", requireAuth, documentsRouter);
   app.use("/tool-actions", requireAuth, toolActionsRouter);
   app.use("/traces", requireAuth, tracesRouter);
   app.use("/eval-runs", requireAuth, evalsRouter);
+  app.use("/feedback", requireAuth, feedbackRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

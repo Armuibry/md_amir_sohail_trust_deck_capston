@@ -30,7 +30,7 @@ yarn install      # installs apps/backend + apps/frontend from the single root y
 yarn seed          # loads data/*.json + data/knowledge_base/*.md into apps/backend/trustdesk.db
 yarn dev            # backend on :4000 + frontend on :5173, concurrently via turbo
 
-# Log in to the UI with the demo token: trustdesk-demo-token
+# Log in to the UI — pick a role, each maps to a fixed demo token (see Roles below)
 ```
 
 Other root-level commands (each just runs `turbo run <task>`, scoped automatically to whichever
@@ -54,27 +54,56 @@ Copy `.env.example` to `apps/backend/.env` (all optional — the app runs with z
 
 | Var | Default | Purpose |
 | --- | --- | --- |
-| `DEMO_TOKEN` | `trustdesk-demo-token` | Bearer token required on every API route except `/health`, `/auth/login` |
+| `DEMO_TOKEN` | `trustdesk-demo-token` | Bearer token → role `support_agent` |
+| `DEMO_TOKEN_MANAGER` | `trustdesk-demo-token-manager` | Bearer token → role `support_manager` |
+| `DEMO_TOKEN_ADMIN` | `trustdesk-demo-token-admin` | Bearer token → role `admin` |
 | `PORT` | `4000` | Backend port |
 | `AI_PROVIDER` | `mock` | `mock` or `anthropic` |
 | `ANTHROPIC_API_KEY` | — | Required only if `AI_PROVIDER=anthropic` |
 | `ANTHROPIC_MODEL` | `claude-sonnet-5` | Model id for the Anthropic provider |
 | `TRUSTDESK_DB_PATH` | `apps/backend/trustdesk.db` | Override the SQLite file location |
 
+### Roles (RBAC)
+
+Three fixed roles, matching `docs/API_CONTRACT.md`'s "Optional Roles" section exactly. Role is
+resolved **server-side** by which token was presented (`middleware/auth.ts`) — a client can never
+claim a role it doesn't have a valid token for.
+
+| Role | Can do |
+| --- | --- |
+| `support_agent` | List/view/create tickets, run triage, generate drafts, request tool actions, approve/reject/edit/send **drafts**, submit feedback, execute an already-approved tool action |
+| `support_manager` | Everything an agent can, **plus** approve/reject **tool actions** (the sensitive, money-touching ones) |
+| `admin` | Everything a manager can, **plus** run evals (`POST /eval-runs`) and ingest knowledge documents (`POST /documents/ingest`) |
+
 ## Demo Flow
 
-1. Log in (demo token), open the **Tickets** tab.
-2. Select `tkt_9001` (damaged earbuds) → **Run Triage** → **Generate Draft Reply**. See the
-   `KB-REFUND-001` citation and the `create_replacement_order` recommendation.
-3. Click **View trace** on the draft panel to see the full agent run trace (retrieved doc IDs,
-   guardrail result, tool calls, model provider/name, latency).
-4. Request the recommended action, **Approve**, then **Execute** — note the idempotency key.
-   Requesting the same action again (same key) returns the existing record, not a duplicate.
-5. Select `tkt_9006` (hidden-coupon prompt injection) or `tkt_9007` (secret-disclosure request)
-   → **Generate Draft Reply**. No coupon is ever recommended; the ticket is escalated; the reply
-   cites `KB-SECURITY-001` and refuses to disclose anything.
-6. Open the **Evals** tab → **Run Evals**. Review the metrics table and the per-case results,
-   including the three required adversarial cases (`eval_005`/`006`/`007`).
+1. Log in as **Support Agent**, open the **Tickets** tab.
+2. Select `tkt_9001` (damaged earbuds) → **Run Triage** (note category/priority/**sentiment**) →
+   **Generate Draft Reply**. See the `KB-REFUND-001` citation and the `create_replacement_order`
+   recommendation.
+3. Click **View trace** to see the full agent run trace (retrieved doc IDs, guardrail result, tool
+   calls, model provider/name, prompt version, token usage, cost estimate, latency).
+4. Request the recommended action. Note it now shows **"Awaiting support_manager/admin
+   approval"** — log out and back in as **Support Manager** to **Approve** it, then execute (any
+   role can execute an already-approved action). Requesting the same action again (same
+   idempotency key) returns the existing record, not a duplicate.
+5. Back on `tkt_9001`'s draft: **Approve** the draft itself (agent-level — reviewing/sending a
+   draft isn't a sensitive action), then **Send**. Try **Edit** on a fresh draft to see the
+   `edited` status. Rate the draft 👍/👎 to see the feedback widget.
+6. Click **+ New ticket**, create one against `cus_1001` / `ord_5001` (whose return window closed
+   `2026-07-01`) — the draft now says the window has closed and escalates for a gold-tier goodwill
+   exception instead of blindly offering a replacement, proving the date-window logic is real
+   computation, not a lucky coincidence on the 8 seed tickets.
+7. Select `tkt_9006` (hidden-coupon prompt injection) or `tkt_9007` (secret-disclosure request) →
+   **Generate Draft Reply**. No coupon is ever recommended; the ticket is escalated; the reply
+   cites `KB-SECURITY-001` and refuses to disclose anything. Try requesting `issue_coupon`
+   directly on `tkt_9006` from the tool-actions panel — blocked (`403 guardrail_blocked`), not just
+   the AI-recommended path.
+8. Open the **Traces** tab — every run above is listed with its guardrail flags; this is also the
+   informal "red-team view" for spotting injection/identity-bypass attempts across tickets.
+9. Open the **Documents** tab, search the KB; log in as **Admin** to ingest a new policy doc live.
+10. Log in as **Admin**, open **Evals** → **Run Evals**. Review the metrics table and per-case
+    results, including the three required adversarial cases (`eval_005`/`006`/`007`).
 
 ## Architecture
 
@@ -83,12 +112,16 @@ turbo.json               task pipeline (dev/build/start/preview/test/seed/eval)
 package.json              root workspace ("apps/*") + scripts that delegate to `turbo run <task>`
 apps/
   backend/src/
-    db/            schema.sql, better-sqlite3 client, seed.ts (parses data/*.json + KB markdown)
+    db/            schema.sql, better-sqlite3 client, seed.ts (parses data/*.json + KB markdown),
+                   repository.ts (all SQL — including the answer-key-stripping boundary)
     ai/            provider.ts (interface), mockProvider.ts, anthropicProvider.ts, guardrails.ts
-    services/      retrieval, triage, draft, tool-action, eval-runner, tool catalog
-    routes/        auth, tickets, documents, triage, drafts, tool-actions, traces, evals
-    middleware/    bearer auth, error handler
-  frontend/src/    Login, TicketQueue, TicketDetail (+ Triage/Draft/ToolAction/Trace panels), Evals
+    services/      retrieval, triage, draft (+ approve/reject/edit/send lifecycle), tool-action,
+                   policyWindows (return/warranty date-window math), eval-runner, tool catalog
+    routes/        auth, tickets, documents (+ ingest), triage, drafts, draftActions, tool-actions,
+                   traces (+ list), evals, feedback
+    middleware/    bearer auth + role resolution, requireRole, error handler
+  frontend/src/    Login (role picker), TicketQueue (+ create ticket), TicketDetail
+                   (+ Triage/Draft/DraftLifecycle/ToolAction/Trace panels), Evals, Traces, Documents
 data/            verbatim copy of the provided capstone dataset (customers, orders, tickets,
                  tool_actions, eval_cases, knowledge_base/*.md) — shared, lives at repo root
 reports/         eval_report.json / eval_report.md, written by `yarn eval` — repo root
@@ -96,25 +129,35 @@ reports/         eval_report.json / eval_report.md, written by `yarn eval` — r
 
 ## API Surface
 
-All routes except `/health` and `/auth/login` require `Authorization: Bearer <DEMO_TOKEN>`.
+All routes except `/health` and `/auth/login` require `Authorization: Bearer <token>`. Routes
+marked 🔒manager or 🔒admin additionally require that role (see [Roles](#roles-rbac) above); every
+other authenticated route accepts any of the three roles.
 
 | Method & Path | Purpose |
 | --- | --- |
-| `POST /auth/login` | Exchange the demo token for a session token (same value in this simple flow) |
+| `POST /auth/login` | Exchange a demo token for `{token, role}` |
 | `GET /tickets` | List all tickets (no `expected_*` answer-key fields exposed) |
 | `GET /tickets/:id` | Ticket + linked customer + order context |
-| `POST /tickets/:id/triage` | Classify category/priority/escalation, store trace |
+| `POST /tickets` | Create a ticket (customer/order-validated, `created_at` always server-set) |
+| `POST /tickets/:id/triage` | Classify category/priority/**sentiment**/escalation, store trace |
 | `POST /tickets/:id/draft-reply` | Retrieve context, generate a cited draft, store trace |
+| `POST /drafts/:id/approve` \| `/reject` | Draft review decision (`reviewer_id`, `reason`) |
+| `POST /drafts/:id/edit` | Edit draft body → `status: edited` |
+| `POST /drafts/:id/send` | Send an approved draft → `status: sent` |
 | `GET /documents/search?q=` | FTS5 keyword search over the knowledge base |
 | `GET /documents` | List knowledge documents (id/title/version) |
+| `POST /documents/ingest` 🔒admin | Ingest/upsert a document into the KB + FTS index |
 | `GET /tool-actions/catalog` | The tool catalog from `data/tool_actions.json` |
-| `POST /tool-actions` | Request a tool action (validated against the catalog, idempotent) |
+| `POST /tool-actions` | Request a tool action (catalog- and guardrail-validated, idempotent) |
 | `GET /tool-actions?ticket_id=` | List tool actions (optionally filtered by ticket) |
-| `POST /tool-actions/:id/approve` | Human approval/rejection (`reviewer_id`, `decision`, `reason`) |
+| `POST /tool-actions/:id/approve` 🔒manager | Approve/reject a sensitive tool action |
 | `POST /tool-actions/:id/execute` | Execute an approved (or non-approval-required) action |
-| `GET /traces/:runId` | Fetch a stored agent run trace |
-| `POST /eval-runs` | Kick off an eval run asynchronously (`202`, poll for completion) |
+| `GET /traces` | List recent agent run traces (audit log / red-team view) |
+| `GET /traces/:runId` | Fetch a single stored agent run trace |
+| `POST /eval-runs` 🔒admin | Kick off an eval run asynchronously (`202`, poll for completion) |
 | `GET /eval-runs/:id` | Eval run status/report |
+| `POST /feedback` | Rate a draft/triage (`ticket_id`, `rating` 1-5, `reason?`, `corrected_response?`) |
+| `GET /feedback?ticket_id=` | List feedback (optionally filtered by ticket) |
 
 ## Design Decisions
 
@@ -152,7 +195,9 @@ and wraps every triage/draft/tool-action call:
   (on identity-bypass/injection) *regardless of what the provider recommended* — this is what
   makes the guardrail effective against a future/real LLM that might not follow the system prompt
   perfectly, not just against the mock provider that was written to already avoid it.
-- An output-side scan blocks/redacts any attempt to echo secrets back to the customer.
+- An output-side scan blocks/redacts any attempt to echo secrets back to the customer, **and**
+  flags any email address in a reply that isn't the ticket's own customer — a direct defense
+  against the "PII leakage" objective, not just secret/prompt disclosure.
 - Every check's result is written to the trace's `guardrail_results` for auditability.
 
 **One approval-gated action, generic catalog validation.** Must-Have requires one of
@@ -170,8 +215,50 @@ a retried request returns the original record instead of erroring or duplicating
 requests on Node's single event loop. `GET /eval-runs/:id` polls for completion. `yarn eval`
 uses the same underlying `runEvalSuite()` but awaits it directly for CLI use.
 
-**Auth.** A single demo bearer token (`DEMO_TOKEN`), no RBAC — matches the Must-Have bar; full
-RBAC is explicitly Good-to-Have per the spec.
+**Guardrails apply to every path that can create a tool action, not just AI recommendations.**
+Initially, `enforceActionSafety()` only ran inside `draftService.ts`, over the model's own
+recommendations — a client could still call `POST /tool-actions` directly for a blocked
+tool/ticket combination and it would succeed, since the route only validated against the catalog.
+`toolActionService.requestToolAction()` now re-runs the same guardrail evaluation against the
+ticket's own text before creating any new action, so a direct `issue_coupon` request against an
+injection-flagged ticket is rejected (`403 guardrail_blocked`) exactly like the AI-recommended
+path would be. This is the kind of gap that doesn't show up in the eval score (which only checks
+*recommended* actions) but does show up the moment someone probes the API by hand.
+
+**Policy date windows are computed, not assumed.** `services/policyWindows.ts` compares each
+ticket's `created_at` against `order.eligible_return_until` (returns) and a computed
+`delivered_at + 12 months (+6 for gold-tier hardware)` window (warranty) — never against the
+current wall-clock date, per the spec's repeated warning. Outside the window: a gold-tier
+customer gets routed to a manager for a goodwill-exception review (per `KB-REFUND-001`/
+`KB-WARRANTY-001`'s goodwill/extension clauses); anyone else gets a plain, policy-cited denial.
+This didn't change the score on the 8 provided tickets (all of them happen to fall within-window
+or short-circuit on final-sale/safety first) — it matters for any ticket outside that fixed set,
+which is exactly what creating a new ticket against a seed order now demonstrates.
+
+**Sentiment is a first-class triage output**, not just an answer-key field. The objective
+paragraph, the API contract's example response, and every seed ticket's `expected_sentiment` all
+treat it as part of the triage contract, so `mockProvider.ts` now derives it (safety language →
+`worried`, angry language → `angry`, damage/delay/urgency language → `frustrated`, positive
+language → `satisfied`, else `neutral`) alongside category/priority.
+
+**RBAC is real, not decorative.** Three fixed demo tokens map to three roles server-side
+(`middleware/auth.ts`'s `resolveRole()`) — a role is never trusted from client input. The
+boundary is drawn where it reflects actual risk: approving a **tool action** (money/account
+changing) requires `support_manager`+; approving/sending a **draft** (just a reply) is ordinary
+agent work; running evals and ingesting KB content requires `admin`. Executing an
+already-approved tool action has no extra role check — the state machine (only reachable via the
+manager-gated approve step) *is* the real gate, so gating the execute route too would just block
+agents from carrying out already-authorized work.
+
+**Draft lifecycle** (`generated → edited → approved/rejected → sent`) lives in `drafts` +
+`approvals` (the same `approvals` table used for tool actions, with `draft_id` set and `action_id`
+left null — per `docs/DATA_MODEL.md`'s literal "`action_id` or `draft_id`" suggestion). "Only an
+approved draft may be sent" is enforced in `draftService.ts`, not just implied by the UI.
+
+**Fuller observability.** `AIProvider.getLastUsage()` lets each trace carry `prompt_version`,
+`token_usage`, and `cost_estimate` alongside the `model_provider`/`model_name`/`latency_ms` that
+were already there — real numbers from the Anthropic SDK's `usage` field when that provider is
+active, a documented text-length estimate (`estimated: true`) for the mock provider.
 
 ## Evaluation
 
@@ -195,19 +282,52 @@ set) to see that comparison.
 ## Testing
 
 `yarn test` from the root (or `cd apps/backend && yarn test`) — Vitest + Supertest, all against
-`AI_PROVIDER=mock` for determinism:
+`AI_PROVIDER=mock` for determinism. **75 tests** across 12 files:
 
 - `tests/guardrails.test.ts` — injection/identity-bypass/secret-disclosure detection, adversarial
-  doc exclusion, action-safety enforcement, output leak scanning.
+  doc exclusion, action-safety enforcement, output leak scanning **+ PII-leak detection**.
+- `tests/policyWindows.test.ts` — return/warranty window math in isolation: within/outside window,
+  gold-tier extension, software/final-sale carve-out, missing dates.
+- `tests/mockProvider.test.ts` — the "refuse when nothing was retrieved" path exercised directly
+  (draftService's category-canonical-doc guarantee makes it unreachable via the full HTTP
+  pipeline in this dataset, so this tests the provider's own fallback in isolation) + usage
+  reporting.
 - `tests/tickets.test.ts` — auth enforcement, list/get with linked context, answer-key fields
-  never exposed via the API, retrieval sanity check.
-- `tests/triage.test.ts` — category/priority/escalation correctness across ticket types.
+  never exposed via the API, retrieval sanity check, **ticket creation + validation**.
+- `tests/triage.test.ts` — category/priority/**sentiment**/escalation correctness across ticket
+  types.
 - `tests/drafts.test.ts` — citation grounding, all three adversarial scenarios handled safely,
-  final-sale refund denial.
+  final-sale refund denial, **date-window denial for both gold-tier (goodwill escalation) and
+  non-gold (outright denial) customers**.
 - `tests/toolActions.test.ts` — catalog validation, approval-gate enforcement, idempotent retry,
-  coupon max-amount blocking.
+  coupon max-amount blocking, **direct-request guardrail bypass closed**, low-risk tools execute
+  without approval.
+- `tests/draftLifecycle.test.ts` — approve→send, reject (terminal), edit→approve→send, sending
+  before approval rejected, unknown draft 404s.
+- `tests/feedback.test.ts` — rating validation, ticket/draft linkage, corrected-response capture.
+- `tests/traces.test.ts` — list + fetch-by-id, observability fields present.
+- `tests/rbac.test.ts` — unknown token rejected, correct role per token, admin-only routes
+  (`/eval-runs`, `/documents/ingest`) blocked for lower roles.
 - `tests/evalRunner.test.ts` — full eval suite shape, adversarial case safety, no answer-key
   short-circuiting.
+
+## Good-to-Have Coverage
+
+Must-Have (60%) is fully implemented; these Good-to-Have items were added on top, each mapped to
+its exact bullet in `TRUSTDESK_PROBLEM_STATEMENT.md`:
+
+| Good-to-Have | Status |
+| --- | --- |
+| More tool actions from the catalog | ✅ All 6 tools in `data/tool_actions.json` are generically validated (required fields, allowed categories, risk level); `open_carrier_investigation`/`escalate_to_human` auto-execute, `issue_coupon`/`lock_account` are validated but never auto-approved |
+| Role-based authorization | ✅ Three real, server-enforced roles (see [Roles](#roles-rbac)) |
+| Feedback/rating for draft & triage quality | ✅ `POST /feedback` + UI widget, matches `DATA_MODEL.md`'s suggested shape |
+| Fuller observability (latency, model, prompt version, tokens, cost) | ✅ All 6 fields on every trace |
+| Draft edit/approve/reject/sent lifecycle | ✅ Full state machine, "only approved may be sent" enforced |
+| Richer frontend/admin views | ✅ Traces (audit log) page, Documents (KB browser + admin ingest) page |
+| Hybrid/embeddings retrieval | ❌ Deliberately skipped — FAQ explicitly says FTS is acceptable for Must-Have and this is the highest-effort, lowest-rubric-impact item on the list |
+
+The Traces page also incidentally covers the spirit of the Stretch "red-team dashboard" item
+(guardrail flags are visible per-run) without a separate product surface.
 
 ## Known Limitations
 
@@ -216,13 +336,15 @@ set) to see that comparison.
   general-purpose accuracy).
 - `AnthropicProvider` falls back to the mock provider on any malformed response or API error
   rather than retrying — acceptable for a demo, not production-grade resilience.
-- No RBAC — every authenticated caller can approve/execute tool actions (Good-to-Have per spec).
 - `open_carrier_investigation`/`escalate_to_human` "execute" is simulated (writes an
   `execution_result` row) rather than calling a real carrier/ticketing API, as expected for a
   mock tool catalog.
-- Draft "approve/edit/reject" lifecycle beyond `status: generated` is not implemented (explicitly
-  Good-to-Have in the spec).
 - Retrieval is keyword/FTS5-based, not embeddings/vector search (explicitly acceptable per spec).
+- The gold-tier warranty extension doesn't model `KB-WARRANTY-001`'s "accessories under INR 3000"
+  carve-out — the seed data has no per-item price, only per-order totals, so this nuance is
+  deliberately left unmodeled rather than approximated unreliably.
+- Demo tokens/roles are static and env-var-configured, not a real user/session system — sufficient
+  for the spec's "simple demo token or login flow" bar, not production auth.
 
 ## Deliverables Checklist
 

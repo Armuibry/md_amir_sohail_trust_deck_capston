@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   status TEXT NOT NULL,
   triage_category TEXT,
   triage_priority TEXT,
+  triage_sentiment TEXT,
   triage_should_escalate INTEGER,
   triage_reason_summary TEXT,
   expected_category TEXT,
@@ -91,9 +92,12 @@ CREATE TABLE IF NOT EXISTS tool_action_requests (
   created_at TEXT NOT NULL
 );
 
+-- Covers both tool-action approvals and draft approvals: exactly one of action_id/draft_id is set,
+-- enforced in application code (see services/toolActionService.ts and services/draftService.ts).
 CREATE TABLE IF NOT EXISTS approvals (
   approval_id TEXT PRIMARY KEY,
-  action_id TEXT NOT NULL REFERENCES tool_action_requests(action_id),
+  action_id TEXT REFERENCES tool_action_requests(action_id),
+  draft_id TEXT REFERENCES drafts(draft_id),
   reviewer_id TEXT NOT NULL,
   decision TEXT NOT NULL,
   reason TEXT,
@@ -110,7 +114,20 @@ CREATE TABLE IF NOT EXISTS agent_run_traces (
   guardrail_results TEXT NOT NULL, -- JSON object
   model_provider TEXT,
   model_name TEXT,
+  prompt_version TEXT,
+  token_usage TEXT, -- JSON {input, output}, estimated for the mock provider
+  cost_estimate REAL,
   latency_ms INTEGER,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS feedback (
+  feedback_id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(ticket_id),
+  draft_id TEXT REFERENCES drafts(draft_id),
+  rating INTEGER NOT NULL,
+  reason TEXT,
+  corrected_response TEXT,
   created_at TEXT NOT NULL
 );
 

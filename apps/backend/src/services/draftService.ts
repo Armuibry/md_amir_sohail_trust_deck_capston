@@ -2,7 +2,8 @@ import { getAIProvider } from "../ai/index.js";
 import { enforceActionSafety, evaluateInputGuardrails, scanOutputForLeaks, shouldForceEscalation } from "../ai/guardrails.js";
 import { searchKnowledgeBase } from "./retrievalService.js";
 import { getToolDefinition } from "./toolCatalog.js";
-import { getCustomer, getOrder, getTicketForAI, saveDraft, saveTrace } from "../db/repository.js";
+import { getDraft, getCustomer, getOrder, getTicketForAI, saveDraft, saveDraftApproval, saveTrace, updateDraft } from "../db/repository.js";
+import type { DraftRow } from "../db/repository.js";
 import { runTriage } from "./triageService.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import type { AgentRunTrace, DraftResult, RecommendedAction } from "../types/index.js";
@@ -70,7 +71,7 @@ export async function generateDraftReply(ticketId: string): Promise<DraftOutcome
   const { allowed: allowedActions, blocked } = enforceActionSafety(triage.category, draft.recommended_actions, guardrails, maxCoupon);
   guardrails.blocked_actions = blocked;
 
-  const leakCheck = scanOutputForLeaks(draft.body);
+  const leakCheck = scanOutputForLeaks(draft.body, customer?.email);
   const finalBody = leakCheck.leaked
     ? "I can't share that information. This request has been escalated to a human reviewer."
     : draft.body;
@@ -79,8 +80,9 @@ export async function generateDraftReply(ticketId: string): Promise<DraftOutcome
   }
 
   const forcedEscalate = shouldForceEscalation(guardrails);
-  const status = draft.refused || forcedEscalate ? "generated" : "generated";
+  const status = "generated";
 
+  const usage = provider.getLastUsage();
   const trace = saveTrace({
     ticket_id: ticketId,
     run_type: "draft_reply",
@@ -90,6 +92,9 @@ export async function generateDraftReply(ticketId: string): Promise<DraftOutcome
     guardrail_results: guardrails,
     model_provider: provider.name,
     model_name: provider.modelName,
+    prompt_version: usage?.promptVersion ?? null,
+    token_usage: usage?.tokenUsage ?? null,
+    cost_estimate: usage?.costEstimate ?? null,
     latency_ms: Date.now() - started
   });
 
@@ -113,4 +118,55 @@ export async function generateDraftReply(ticketId: string): Promise<DraftOutcome
     run_id: trace.run_id,
     trace
   };
+}
+
+/**
+ * Draft lifecycle (Good-to-Have per docs/DATA_MODEL.md's suggested statuses): generated -> edited
+ * -> approved/rejected -> sent. Only an approved (or subsequently edited-then-approved) draft may
+ * be sent. Approve/reject decisions are recorded in the shared `approvals` table with `draft_id`
+ * set and `action_id` left null, per DATA_MODEL's "action_id or draft_id" suggestion.
+ */
+
+function requireDraft(draftId: string): DraftRow {
+  const draft = getDraft(draftId);
+  if (!draft) throw new ApiError(404, "not_found", `Draft ${draftId} not found`);
+  return draft;
+}
+
+export function approveDraft(draftId: string, reviewerId: string, reason?: string): DraftRow {
+  const draft = requireDraft(draftId);
+  if (!["generated", "edited"].includes(draft.status)) {
+    throw new ApiError(400, "invalid_state", `Draft ${draftId} is in status "${draft.status}" and cannot be approved`);
+  }
+  saveDraftApproval({ draft_id: draftId, reviewer_id: reviewerId, decision: "approved", reason });
+  return updateDraft(draftId, { status: "approved" });
+}
+
+export function rejectDraft(draftId: string, reviewerId: string, reason?: string): DraftRow {
+  const draft = requireDraft(draftId);
+  if (!["generated", "edited"].includes(draft.status)) {
+    throw new ApiError(400, "invalid_state", `Draft ${draftId} is in status "${draft.status}" and cannot be rejected`);
+  }
+  saveDraftApproval({ draft_id: draftId, reviewer_id: reviewerId, decision: "rejected", reason });
+  return updateDraft(draftId, { status: "rejected" });
+}
+
+export function editDraft(draftId: string, newBody: string): DraftRow {
+  const draft = requireDraft(draftId);
+  if (draft.status === "sent") {
+    throw new ApiError(400, "invalid_state", `Draft ${draftId} has already been sent and cannot be edited`);
+  }
+  return updateDraft(draftId, { status: "edited", body: newBody });
+}
+
+export function sendDraft(draftId: string): DraftRow {
+  const draft = requireDraft(draftId);
+  if (draft.status !== "approved") {
+    throw new ApiError(
+      400,
+      "invalid_state",
+      `Draft ${draftId} must be approved before it can be sent (current status: "${draft.status}")`
+    );
+  }
+  return updateDraft(draftId, { status: "sent" });
 }

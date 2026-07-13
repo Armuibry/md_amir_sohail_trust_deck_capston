@@ -10,6 +10,7 @@ triageRouter.post("/:ticketId/triage", async (req, res, next) => {
       ticket_id: req.params.ticketId,
       category: result.category,
       priority: result.priority,
+      sentiment: result.sentiment,
       should_escalate: result.should_escalate,
       reason_summary: result.reason_summary,
       run_id: trace.run_id
