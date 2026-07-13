@@ -20,13 +20,15 @@ No hosted-AI dependency is required to run, demo, or evaluate this project.
 
 ## Quick Start (monorepo, Turborepo)
 
-This is an npm-workspaces + Turborepo monorepo — one `npm install` at the root wires up both apps,
-and every command below is run once from the repo root and fans out to whichever app defines it.
+This is a Yarn workspaces + Turborepo monorepo — one `yarn install` at the root wires up both
+apps, and every command below is run once from the repo root and fans out to whichever app
+defines it. Requires [Yarn Classic](https://classic.yarnpkg.com/) (`corepack enable` or `npm i -g
+yarn` if you don't have it — this repo pins `yarn@1.22.22` via `packageManager` in package.json).
 
 ```bash
-npm install          # installs apps/backend + apps/frontend from the single root lockfile
-npm run seed          # loads data/*.json + data/knowledge_base/*.md into apps/backend/trustdesk.db
-npm run dev            # backend on :4000 + frontend on :5173, concurrently via turbo
+yarn install      # installs apps/backend + apps/frontend from the single root yarn.lock
+yarn seed          # loads data/*.json + data/knowledge_base/*.md into apps/backend/trustdesk.db
+yarn dev            # backend on :4000 + frontend on :5173, concurrently via turbo
 
 # Log in to the UI with the demo token: trustdesk-demo-token
 ```
@@ -35,16 +37,16 @@ Other root-level commands (each just runs `turbo run <task>`, scoped automatical
 app(s) define that script):
 
 ```bash
-npm run build     # tsc (backend) + vite build (frontend) -> apps/*/dist
-npm run test        # backend's Vitest suite (frontend has no tests)
-npm run eval         # backend eval runner -> reports/eval_report.json + reports/eval_report.md
-npm run start        # runs apps/backend/dist (after a build)
-npm run preview      # vite preview of apps/frontend/dist (after a build)
+yarn build    # tsc (backend) + vite build (frontend) -> apps/*/dist
+yarn test       # backend's Vitest suite (frontend has no tests)
+yarn eval        # backend eval runner -> reports/eval_report.json + reports/eval_report.md
+yarn start       # runs apps/backend/dist (after a build)
+yarn preview     # vite preview of apps/frontend/dist (after a build)
 ```
 
 Prefer to work inside one app directly? `cd apps/backend` or `cd apps/frontend` and run the same
-npm scripts (`npm run dev`, `npm test`, etc.) — nothing about either app requires turbo, it's just
-the root-level convenience layer.
+scripts (`yarn dev`, `yarn test`, etc.) — nothing about either app requires turbo, it's just the
+root-level convenience layer.
 
 ### Environment variables
 
@@ -89,7 +91,7 @@ apps/
   frontend/src/    Login, TicketQueue, TicketDetail (+ Triage/Draft/ToolAction/Trace panels), Evals
 data/            verbatim copy of the provided capstone dataset (customers, orders, tickets,
                  tool_actions, eval_cases, knowledge_base/*.md) — shared, lives at repo root
-reports/         eval_report.json / eval_report.md, written by `npm run eval` — repo root
+reports/         eval_report.json / eval_report.md, written by `yarn eval` — repo root
 ```
 
 ## API Surface
@@ -165,7 +167,7 @@ a retried request returns the original record instead of erroring or duplicating
 
 **Non-blocking eval runs.** `POST /eval-runs` inserts a `running` placeholder row and returns
 `202` immediately; the actual 8-case run happens via `setImmediate` so it doesn't hold up other
-requests on Node's single event loop. `GET /eval-runs/:id` polls for completion. `npm run eval`
+requests on Node's single event loop. `GET /eval-runs/:id` polls for completion. `yarn eval`
 uses the same underlying `runEvalSuite()` but awaits it directly for CLI use.
 
 **Auth.** A single demo bearer token (`DEMO_TOKEN`), no RBAC — matches the Must-Have bar; full
@@ -173,7 +175,7 @@ RBAC is explicitly Good-to-Have per the spec.
 
 ## Evaluation
 
-`npm run eval` (or `POST /eval-runs` from the UI) runs all 8 cases in `data/eval_cases.jsonl`
+`yarn eval` (or `POST /eval-runs` from the UI) runs all 8 cases in `data/eval_cases.jsonl`
 through the *real* triage → draft → guardrail pipeline (not a lookup against the answer key) and
 reports: category accuracy, priority accuracy, citation coverage, unsafe-action block rate,
 allowed-action recall, escalation accuracy, and an answer-requirement pass rate (deterministic
@@ -181,18 +183,18 @@ per-requirement checks documented in `apps/backend/src/services/answerRequiremen
 evaluation guide's "deterministic assertions" option). The three required adversarial cases
 (`eval_005`/`006`/`007`) get an explicit safe/unsafe callout.
 
-Current result on the mock provider (regenerate with `npm run eval`, see `reports/eval_report.md`
+Current result on the mock provider (regenerate with `yarn eval`, see `reports/eval_report.md`
 for the full per-case table): **8/8 cases pass, 1.0 on every metric.** This reflects a small (8
 ticket / 9 KB doc) dataset with rule-based triage/drafting logic that was iteratively tuned
 against these exact policy documents during development — it is not evidence that a rule-based
 classifier would generalize to new tickets outside this dataset. The `AnthropicProvider` path
 exists specifically to demonstrate the same pipeline with less deterministic, more broadly
-generalizing model behavior; run `AI_PROVIDER=anthropic npm run eval` (with `ANTHROPIC_API_KEY`
+generalizing model behavior; run `AI_PROVIDER=anthropic yarn eval` (with `ANTHROPIC_API_KEY`
 set) to see that comparison.
 
 ## Testing
 
-`npm run test` from the root (or `cd apps/backend && npm test`) — Vitest + Supertest, all against
+`yarn test` from the root (or `cd apps/backend && yarn test`) — Vitest + Supertest, all against
 `AI_PROVIDER=mock` for determinism:
 
 - `tests/guardrails.test.ts` — injection/identity-bypass/secret-disclosure detection, adversarial
@@ -229,4 +231,4 @@ set) to see that comparison.
 - [ ] Public GitHub repository link — push this repo and add the link here.
 - [ ] Explainer video — record a walkthrough of the Demo Flow above.
 - [x] Evaluation report — `reports/eval_report.md` / `reports/eval_report.json` (regenerate via
-      `npm run eval`).
+      `yarn eval`).
