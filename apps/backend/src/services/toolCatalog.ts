@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ToolCatalogEntry } from "../types/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CATALOG_PATH = path.resolve(__dirname, "../../../data/tool_actions.json");
+const CATALOG_PATH = path.resolve(__dirname, "../../../../data/tool_actions.json");
 
 let catalog: ToolCatalogEntry[] | undefined;
 

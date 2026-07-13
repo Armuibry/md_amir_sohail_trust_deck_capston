@@ -9,7 +9,7 @@ import { checkAnswerRequirement } from "./answerRequirementChecks.js";
 import type { Category, Priority } from "../types/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const EVAL_CASES_PATH = path.resolve(__dirname, "../../../data/eval_cases.jsonl");
+const EVAL_CASES_PATH = path.resolve(__dirname, "../../../../data/eval_cases.jsonl");
 
 export interface EvalCase {
   case_id: string;

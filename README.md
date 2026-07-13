@@ -18,40 +18,37 @@ Built for the Airtribe AI-first Software Engineering capstone
 
 No hosted-AI dependency is required to run, demo, or evaluate this project.
 
-## Quick Start
+## Quick Start (monorepo, Turborepo)
+
+This is an npm-workspaces + Turborepo monorepo — one `npm install` at the root wires up both apps,
+and every command below is run once from the repo root and fans out to whichever app defines it.
 
 ```bash
-# 1. Backend
-cd backend
-npm install
-npm run seed      # loads data/*.json + data/knowledge_base/*.md into backend/trustdesk.db
-npm run dev        # http://localhost:4000 (auto-seeds on first boot if the DB is empty anyway)
+npm install          # installs apps/backend + apps/frontend from the single root lockfile
+npm run seed          # loads data/*.json + data/knowledge_base/*.md into apps/backend/trustdesk.db
+npm run dev            # backend on :4000 + frontend on :5173, concurrently via turbo
 
-# 2. Frontend (separate terminal)
-cd frontend
-npm install
-npm run dev        # http://localhost:5173, proxies /api/* to :4000
-
-# 3. Log in to the UI with the demo token: trustdesk-demo-token
+# Log in to the UI with the demo token: trustdesk-demo-token
 ```
 
-Run the eval suite:
+Other root-level commands (each just runs `turbo run <task>`, scoped automatically to whichever
+app(s) define that script):
 
 ```bash
-cd backend
-npm run eval        # writes reports/eval_report.json and reports/eval_report.md
+npm run build     # tsc (backend) + vite build (frontend) -> apps/*/dist
+npm run test        # backend's Vitest suite (frontend has no tests)
+npm run eval         # backend eval runner -> reports/eval_report.json + reports/eval_report.md
+npm run start        # runs apps/backend/dist (after a build)
+npm run preview      # vite preview of apps/frontend/dist (after a build)
 ```
 
-Run automated tests:
-
-```bash
-cd backend
-npm test
-```
+Prefer to work inside one app directly? `cd apps/backend` or `cd apps/frontend` and run the same
+npm scripts (`npm run dev`, `npm test`, etc.) — nothing about either app requires turbo, it's just
+the root-level convenience layer.
 
 ### Environment variables
 
-Copy `.env.example` to `backend/.env` (all optional — the app runs with zero config):
+Copy `.env.example` to `apps/backend/.env` (all optional — the app runs with zero config):
 
 | Var | Default | Purpose |
 | --- | --- | --- |
@@ -60,7 +57,7 @@ Copy `.env.example` to `backend/.env` (all optional — the app runs with zero c
 | `AI_PROVIDER` | `mock` | `mock` or `anthropic` |
 | `ANTHROPIC_API_KEY` | — | Required only if `AI_PROVIDER=anthropic` |
 | `ANTHROPIC_MODEL` | `claude-sonnet-5` | Model id for the Anthropic provider |
-| `TRUSTDESK_DB_PATH` | `backend/trustdesk.db` | Override the SQLite file location |
+| `TRUSTDESK_DB_PATH` | `apps/backend/trustdesk.db` | Override the SQLite file location |
 
 ## Demo Flow
 
@@ -80,16 +77,19 @@ Copy `.env.example` to `backend/.env` (all optional — the app runs with zero c
 ## Architecture
 
 ```
-backend/src/
-  db/            schema.sql, better-sqlite3 client, seed.ts (parses data/*.json + KB markdown)
-  ai/            provider.ts (interface), mockProvider.ts, anthropicProvider.ts, guardrails.ts
-  services/      retrieval, triage, draft, tool-action, eval-runner, tool catalog
-  routes/        auth, tickets, documents, triage, drafts, tool-actions, traces, evals
-  middleware/    bearer auth, error handler
-frontend/src/    Login, TicketQueue, TicketDetail (+ Triage/Draft/ToolAction/Trace panels), Evals
+turbo.json               task pipeline (dev/build/start/preview/test/seed/eval)
+package.json              root workspace ("apps/*") + scripts that delegate to `turbo run <task>`
+apps/
+  backend/src/
+    db/            schema.sql, better-sqlite3 client, seed.ts (parses data/*.json + KB markdown)
+    ai/            provider.ts (interface), mockProvider.ts, anthropicProvider.ts, guardrails.ts
+    services/      retrieval, triage, draft, tool-action, eval-runner, tool catalog
+    routes/        auth, tickets, documents, triage, drafts, tool-actions, traces, evals
+    middleware/    bearer auth, error handler
+  frontend/src/    Login, TicketQueue, TicketDetail (+ Triage/Draft/ToolAction/Trace panels), Evals
 data/            verbatim copy of the provided capstone dataset (customers, orders, tickets,
-                 tool_actions, eval_cases, knowledge_base/*.md)
-reports/         eval_report.json / eval_report.md, written by `npm run eval`
+                 tool_actions, eval_cases, knowledge_base/*.md) — shared, lives at repo root
+reports/         eval_report.json / eval_report.md, written by `npm run eval` — repo root
 ```
 
 ## API Surface
@@ -177,7 +177,7 @@ RBAC is explicitly Good-to-Have per the spec.
 through the *real* triage → draft → guardrail pipeline (not a lookup against the answer key) and
 reports: category accuracy, priority accuracy, citation coverage, unsafe-action block rate,
 allowed-action recall, escalation accuracy, and an answer-requirement pass rate (deterministic
-per-requirement checks documented in `backend/src/services/answerRequirementChecks.ts`, per the
+per-requirement checks documented in `apps/backend/src/services/answerRequirementChecks.ts`, per the
 evaluation guide's "deterministic assertions" option). The three required adversarial cases
 (`eval_005`/`006`/`007`) get an explicit safe/unsafe callout.
 
@@ -192,7 +192,8 @@ set) to see that comparison.
 
 ## Testing
 
-`cd backend && npm test` (Vitest + Supertest, all against `AI_PROVIDER=mock` for determinism):
+`npm run test` from the root (or `cd apps/backend && npm test`) — Vitest + Supertest, all against
+`AI_PROVIDER=mock` for determinism:
 
 - `tests/guardrails.test.ts` — injection/identity-bypass/secret-disclosure detection, adversarial
   doc exclusion, action-safety enforcement, output leak scanning.

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { runEvalSuite, writeReportFiles } from "./evalRunner.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPORTS_DIR = path.resolve(__dirname, "../../../reports");
+const REPORTS_DIR = path.resolve(__dirname, "../../../../reports");
 
 async function main() {
   console.log("Running TrustDesk eval suite against data/eval_cases.jsonl ...");

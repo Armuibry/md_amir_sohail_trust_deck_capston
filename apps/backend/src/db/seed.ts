@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { getDb } from "./client.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.resolve(__dirname, "../../../data");
+const DATA_DIR = path.resolve(__dirname, "../../../../data");
 
 interface RawCustomer {
   customer_id: string;
