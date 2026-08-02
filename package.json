@@ -1,0 +1,25 @@
+{
+  "name": "trustdesk",
+  "private": true,
+  "version": "1.0.0",
+  "packageManager": "yarn@1.22.22",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "client:dev": "turbo run trustdesk-frontend#dev",
+    "backend:dev": "turbo run trustdesk-backend#dev",
+    "client:build": "turbo run trustdesk-frontend#build",
+    "backend:build": "turbo run trustdesk-backend#build",
+    "start": "turbo run start",
+    "preview": "turbo run preview",
+    "test": "turbo run test",
+    "seed": "turbo run seed",
+    "eval": "turbo run eval"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.3"
+  }
+}
